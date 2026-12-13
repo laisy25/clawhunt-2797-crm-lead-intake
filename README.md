@@ -61,8 +61,9 @@ curl -s -X POST http://127.0.0.1:8097/api/crm/leads \
 ```
 
 字段全部可选（工单字面）；本实现不替调用方编造数据，只校验"给了就得像样"：未知字段 422、
-超长 422、`initial_score` 超出 0–100 或超 BIGINT 422、手机号格式非法 422。全空白字符串按
-"未填"存 `null`；含 NUL（`\u0000`）或无法编码为 UTF-8 的文本 422（PostgreSQL text 存不了
+超长 422、`initial_score` 超出 0–100 或超 BIGINT 422、手机号格式非法 422。没有格式约束的
+文本字段，全空白字符串 strip 后按"未填"存 `null`（`mobile` 有格式约束，空白仍是 422）；
+含 NUL（`\u0000`）或无法编码为 UTF-8 的文本 422（PostgreSQL text 存不了
 NUL，放过去会在 INSERT 时变成 500）；`source` 会 strip + 小写归一，**归一化后**仍须 ≤32 字符
 （`"İ".lower()` 会变成 2 个字符，不能只校验原始长度）。
 
@@ -134,6 +135,9 @@ pending TTL 只在**键还没有 TTL**时设置为 60s：hash 里多个 org 的 
 若每次 claim 都 `EXPIRE 60`，后一个 org 的占位会把前一个 org 已完成的 24h 记录压成 60s，
 之后重放就会重复建线索。占位带 `pending_at`，超过 pending TTL 仍未 finalize（进程崩溃）时，
 后来者可以接管该 field，不必等 key 的 24h TTL。
+
+值本身损坏时同样按"未命中"处理并重建：非 JSON、合法 JSON 但不是对象、缺
+`state` / `fingerprint` / `pending_at`，都不会变成 500，也不会把 key 永久卡成 409。
 
 8 个并发请求同一 key 的实测：全部同一个 `lead_id`，库中 1 条（`evidence/concurrency.txt`）。
 进程在"commit 之后、HSET 之前"崩溃时，占位超过 60s 后可被接管，下一次重试会新建一条——Redis 与

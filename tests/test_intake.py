@@ -252,6 +252,42 @@ def test_corrupt_record_is_reclaimed(fake_redis):
     assert json.loads(fake_redis.hget(redis_key, ORG_A))["fingerprint"] == "fp-new"
 
 
+@pytest.mark.parametrize("raw", ["5", "[1,2]", '"text"', "null", "{}", '{"state":"done"}'])
+def test_unusable_record_shape_is_rebuilt_not_500(client, session, fake_redis, raw):
+    """合法 JSON 但结构不可用（非对象 / 缺 state / 缺 fingerprint）也要重建。
+
+    旧实现直接 ``data.get``：非对象会 AttributeError → 500；缺 fingerprint 会
+    一直回 409 ``CRM_IDEMPOTENCY_KEY_REUSED``，把 key 卡死。
+    """
+    key = f"broken-{uuid.uuid4().hex}"
+    fake_redis.hset(REDIS_PREFIX + key, ORG_A, raw)
+
+    response = create_intake(client, key)
+    assert response.status_code == 201, response.text
+    assert response.json()["duplicate"] is False
+    stored = json.loads(fake_redis.hget(REDIS_PREFIX + key, ORG_A))
+    assert stored["state"] == "done"
+    assert stored["lead_id"] == response.json()["lead_id"]
+    assert count_leads(session) == 1
+
+
+def test_pending_record_without_pending_at_is_rebuilt(fake_redis):
+    """占位缺 pending_at 无法判断是否超时，按损坏处理而不是卡到 TTL。"""
+    from crm.redis_store import IdempotencyStore
+
+    store = IdempotencyStore(fake_redis)
+    key = "pending-no-ts"
+    fake_redis.hset(
+        store.redis_key(key),
+        ORG_A,
+        json.dumps({"state": "pending", "org_id": ORG_A, "fingerprint": "fp-a", "lead_id": ""}),
+    )
+
+    record = store.claim(key, ORG_A, "fp-new")
+    assert record.state == "claimed"
+    assert json.loads(fake_redis.hget(store.redis_key(key), ORG_A))["fingerprint"] == "fp-new"
+
+
 def test_intake_nul_text_is_422_not_500(client, session):
     response = create_intake(client, "nul-intake", payload={"company_name": "a\x00b"})
     assert response.status_code == 422, response.text
@@ -375,6 +411,8 @@ def test_intake_while_first_request_pending_returns_409(client, monkeypatch, fak
                 "org_id": ORG_A,
                 "fingerprint": "someone-else",
                 "lead_id": "",
+                # 真实占位一定带 pending_at；缺了会被当成损坏记录重建。
+                "pending_at": time.time(),
             }
         ),
     )

@@ -1,6 +1,6 @@
-# captured 2026-12-13T23:53:31+08:00
+# captured 2026-12-14T00:29:34+08:00
 $ python scripts/migration_three_steps.py
-# scratch database: crm2797_ev_dafed28f
+# scratch database: crm2797_ev_3aff0226
 $ python -m alembic -c alembic.ini upgrade head
 INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
 INFO  [alembic.runtime.migration] Will assume transactional DDL.
@@ -31,7 +31,7 @@ INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogener
 INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.comments
 exit=0
 tables: alembic_version, crm_lead
-# dropped database: crm2797_ev_dafed28f
+# dropped database: crm2797_ev_3aff0226
 exit codes: [0, 0, 0, 0]
 迁移三步 + check 全部通过
 exit=0

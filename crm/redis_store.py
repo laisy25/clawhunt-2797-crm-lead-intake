@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
+import uuid
 from dataclasses import dataclass
 
 from redis import Redis
@@ -82,18 +84,65 @@ class IdempotencyStore:
             return None
         try:
             data = json.loads(raw)
-        except (TypeError, ValueError):  # pragma: no cover - 值损坏属于运维事故
-            logger.warning("idempotency record corrupted for key=%s", key)
+        except (TypeError, ValueError):
+            logger.warning("idempotency record corrupted (not JSON) for key=%s org=%s", key, org_id)
+            return None
+        record = self._record_from_payload(data, org_id)
+        if record is None:
+            logger.warning(
+                "idempotency record corrupted (bad structure) for key=%s org=%s; will rebuild",
+                key,
+                org_id,
+            )
+        return record
+
+    @staticmethod
+    def _record_from_payload(data: object, org_id: str) -> IdempotencyRecord | None:
+        """把 Redis 里的值解析成记录；结构不合法返回 ``None``（调用方清掉后重建）。
+
+        ``json.loads`` 只保证是合法 JSON，不保证是对象：手工/事故写入的 ``5``、
+        ``[1,2]`` 直接 ``data.get`` 会抛 ``AttributeError``（未预期异常 → 500）。
+        缺 ``state`` / ``fingerprint`` / ``pending_at`` 的记录同样不可用：旧实现在
+        ``fingerprint`` 为空串时会一直回 409 ``CRM_IDEMPOTENCY_KEY_REUSED``，把该
+        key 永久卡死。这里按"损坏"处理，交给 ``claim`` 删除后重建。
+        """
+        if not isinstance(data, dict):
+            return None
+        state = data.get("state")
+        if state not in ("pending", "done"):
+            return None
+        fingerprint = data.get("fingerprint")
+        if not isinstance(fingerprint, str) or not fingerprint:
+            return None
+        lead_id = data.get("lead_id")
+        if lead_id is None:
+            lead_id = ""
+        if not isinstance(lead_id, str):
             return None
         try:
             pending_at = float(data.get("pending_at") or 0.0)
-        except (TypeError, ValueError):  # pragma: no cover - 值损坏
-            pending_at = 0.0
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(pending_at) or pending_at < 0:
+            return None
+        if state == "pending":
+            # 本实现写占位时一定会带 pending_at 且 lead_id 为空；缺了就无法判断
+            # 是否可接管，属于损坏记录。
+            if pending_at <= 0 or lead_id:
+                return None
+        else:
+            try:
+                uuid.UUID(lead_id)
+            except (ValueError, AttributeError, TypeError):
+                return None
+        record_org = data.get("org_id")
+        if record_org is not None and not isinstance(record_org, str):
+            return None
         return IdempotencyRecord(
-            lead_id=str(data.get("lead_id") or ""),
-            org_id=str(data.get("org_id") or org_id),
-            fingerprint=str(data.get("fingerprint") or ""),
-            state=str(data.get("state") or ""),
+            lead_id=lead_id,
+            org_id=record_org or org_id,
+            fingerprint=fingerprint,
+            state=state,
             pending_at=pending_at,
         )
 

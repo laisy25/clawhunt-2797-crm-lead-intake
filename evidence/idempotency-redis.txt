@@ -1,9 +1,9 @@
-# captured 2026-12-13T23:53:42+08:00
+# captured 2026-12-14T00:27:39+08:00
 $ python scripts/idempotency_demo.py
 redis key = 'crm:idem:lead:demo-key'
 claim -> state=claimed
 ttl after claim = 60 (pending ttl)
-hash after claim = {'11111111-1111-4111-8111-111111111111': '{"state":"pending","org_id":"11111111-1111-4111-8111-111111111111","fingerprint":"fingerprint-a","lead_id":"","pending_at":1797177224.4962358}'}
+hash after claim = {'11111111-1111-4111-8111-111111111111': '{"state":"pending","org_id":"11111111-1111-4111-8111-111111111111","fingerprint":"fingerprint-a","lead_id":"","pending_at":1797179262.6877327}'}
 ttl after finalize = 86400 (24h)
 hash after finalize = {'state': 'done', 'org_id': '11111111-1111-4111-8111-111111111111', 'fingerprint': 'fingerprint-a', 'lead_id': '8f213b6f-df8a-40bf-866a-61aa65491f56'}
 replay claim -> state=done lead_id=8f213b6f-df8a-40bf-866a-61aa65491f56
