@@ -1,0 +1,58 @@
+# captured 2026-12-13T23:12:47+08:00
+$ python scripts/demo_http.py
+== 0. 健康检查 ==
+< 200 GET /healthz
+  {"status":"ok"}
+
+== 1. 手工新建 / 详情 / 修改 ==
+< 201 POST /api/crm/leads
+  {"id":"f7d4a31c-bfc1-4926-a3a1-ec3ccf9d4c9a","org_id":"11111111-1111-4111-8111-111111111111","site_id":null,"source":"walk_in","source_detail":"前台到访","company_name":"示范一号科技有限公司","contact_name":"张示范","mobile":"13800000001","demand_summary":"需要 20 个工位","initial_score":60,"status":"new","owner_user_id":null,"assigned_at":null,"follow_up_due_at":null,"created_at":"2026-12-13T15:12:48.295907Z","created_by":"33333333-3333-4333-8333-333333333333","updated_at":"2026-12-13T15:12:48.295907Z","updated_by":"33333333-3333-4333-8333-333333333333","deleted_at":null,"deleted_by":null}
+< 200 GET /api/crm/leads/{id}
+  {"id":"f7d4a31c-bfc1-4926-a3a1-ec3ccf9d4c9a","org_id":"11111111-1111-4111-8111-111111111111","site_id":null,"source":"walk_in","source_detail":"前台到访","company_name":"示范一号科技有限公司","contact_name":"张示范","mobile":"13800000001","demand_summary":"需要 20 个工位","initial_score":60,"status":"new","owner_user_id":null,"assigned_at":null,"follow_up_due_at":null,"created_at":"2026-12-13T15:12:48.295907Z","created_by":"33333333-3333-4333-8333-333333333333","updated_at":"2026-12-13T15:12:48.295907Z","updated_by":"33333333-3333-4333-8333-333333333333","deleted_at":null,"deleted_by":null}
+< 200 PATCH /api/crm/leads/{id} (ok)
+  {"id":"f7d4a31c-bfc1-4926-a3a1-ec3ccf9d4c9a","org_id":"11111111-1111-4111-8111-111111111111","site_id":null,"source":"walk_in","source_detail":"前台到访","company_name":"改名后的示范一号","contact_name":"张示范","mobile":"13800000001","demand_summary":"需要 20 个工位","initial_score":60,"status":"new","owner_user_id":null,"assigned_at":null,"follow_up_due_at":null,"created_at":"2026-12-13T15:12:48.295907Z","created_by":"33333333-3333-4333-8333-333333333333","updated_at":"2026-12-13T15:12:48.305166Z","updated_by":"33333333-3333-4333-8333-333333333333","deleted_at":null,"deleted_by":null}
+< 409 PATCH /api/crm/leads/{id} (stale updated_at)
+  {"error":{"code":"CRM_LEAD_VERSION_CONFLICT","message":"线索已被他人修改（updated_at 不匹配），请重新读取后再提交","details":{"expected_updated_at":"2026-12-13T15:12:48.295907Z","current_updated_at":"2026-12-13T15:12:48.305166Z"}}}
+< 422 PATCH /api/crm/leads/{id} (owner_user_id 禁改)
+  {"error":{"code":"CRM_LEAD_FIELD_IMMUTABLE","message":"字段 owner_user_id 不能经 PATCH 修改，由线索状态流转工单的分配/跟进接口负责","details":{"immutable_fields":["owner_user_id"]}}}
+< 422 PATCH /api/crm/leads/{id} (超 BIGINT 的 initial_score)
+  {"error":{"code":"CRM_VALIDATION_ERROR","message":"请求参数不合法：body.initial_score Input should be less than or equal to 100","details":{"errors":[{"field":"body.initial_score","reason":"Input should be less than or equal to 100","type":"less_than_equal"}]}}}
+< 409 PATCH /api/crm/leads/{id} (9999 年时间)
+  {"error":{"code":"CRM_LEAD_VERSION_CONFLICT","message":"线索已被他人修改（updated_at 不匹配），请重新读取后再提交","details":{"expected_updated_at":"9999-12-31T23:59:59.999999Z","current_updated_at":"2026-12-13T15:12:48.305166Z"}}}
+
+== 2. 删除规则（new 可删，assigned 409）==
+< 201 POST /api/crm/leads (assigned 场景)
+  {"id":"5e1c220d-ebe0-443f-a787-45fb747761c9","org_id":"11111111-1111-4111-8111-111111111111","site_id":null,"source":"walk_in","source_detail":null,"company_name":"已分配线索","contact_name":"王示范","mobile":null,"demand_summary":null,"initial_score":null,"status":"new","owner_user_id":null,"assigned_at":null,"follow_up_due_at":null,"created_at":"2026-12-13T15:12:48.320757Z","created_by":"33333333-3333-4333-8333-333333333333","updated_at":"2026-12-13T15:12:48.320757Z","updated_by":"33333333-3333-4333-8333-333333333333","deleted_at":null,"deleted_by":null}
+< 409 DELETE /api/crm/leads/{id} (status=assigned)
+  {"error":{"code":"CRM_LEAD_NOT_DELETABLE","message":"当前状态 assigned 不允许删除，仅 disqualified / new / recycled 可删除；请走线索状态流转的关闭流程","details":{"status":"assigned","allowed_statuses":["disqualified","new","recycled"]}}}
+< 200 DELETE /api/crm/leads/{id} (status=new)
+  {"id":"f7d4a31c-bfc1-4926-a3a1-ec3ccf9d4c9a","status":"new","deleted_at":"2026-12-13T15:12:48.389028Z","deleted_by":"33333333-3333-4333-8333-333333333333"}
+< 404 GET /api/crm/leads/{id} (已软删)
+  {"error":{"code":"CRM_LEAD_NOT_FOUND","message":"线索不存在，或不属于当前组织","details":{"lead_id":"f7d4a31c-bfc1-4926-a3a1-ec3ccf9d4c9a"}}}
+
+== 3. 数据范围与权限 ==
+< 401 POST /api/crm/leads (无 X-Org-Id)
+  {"error":{"code":"CRM_AUTH_CONTEXT_MISSING","message":"缺少数据范围：请求头 X-Org-Id 必填（未携带 org 的请求一律拒绝，不默认放行全租户）","details":{"header":"X-Org-Id"}}}
+< 403 POST /api/crm/leads (只有 read 权限)
+  {"error":{"code":"CRM_PERMISSION_DENIED","message":"缺少权限码 crm.lead.write","details":{"required_permission":"crm.lead.write","actual_permissions":["crm.lead.read"]}}}
+< 404 GET /api/crm/leads/{id} (另一个 org)
+  {"error":{"code":"CRM_LEAD_NOT_FOUND","message":"线索不存在，或不属于当前组织","details":{"lead_id":"5e1c220d-ebe0-443f-a787-45fb747761c9"}}}
+< 422 GET /api/crm/leads/not-a-uuid
+  {"error":{"code":"CRM_INVALID_LEAD_ID","message":"线索 id 必须是 UUID","details":{"value":"not-a-uuid","format":"uuid"}}}
+
+== 4. 内部渠道入库与幂等重放 ==
+< 201 POST /api/crm/leads/intake (首次)
+  {"lead_id":"9bc4ce02-9172-4a9d-8f9f-67835d4964f9","duplicate":false,"duplicate_hint":null,"lead":{"id":"9bc4ce02-9172-4a9d-8f9f-67835d4964f9","org_id":"11111111-1111-4111-8111-111111111111","site_id":null,"source":"website_form","source_detail":"官网表单","company_name":"示范二号机器人有限公司","contact_name":"李示范","mobile":"13800000002","demand_summary":"咨询会员权益","initial_score":30,"status":"new","owner_user_id":null,"assigned_at":null,"follow_up_due_at":null,"created_at":"2026-12-13T15:12:48.407558Z","created_by":"33333333-3333-4333-8333-333333333333","updated_at":"2026-12-13T15:12:48.407564Z","updated_by":"33333333-3333-4333-8333-333333333333","deleted_at":null,"deleted_by":null}}
+< 200 POST /api/crm/leads/intake (同一 Idempotency-Key 重放)
+  {"lead_id":"9bc4ce02-9172-4a9d-8f9f-67835d4964f9","duplicate":true,"duplicate_hint":null,"lead":{"id":"9bc4ce02-9172-4a9d-8f9f-67835d4964f9","org_id":"11111111-1111-4111-8111-111111111111","site_id":null,"source":"website_form","source_detail":"官网表单","company_name":"示范二号机器人有限公司","contact_name":"李示范","mobile":"13800000002","demand_summary":"咨询会员权益","initial_score":30,"status":"new","owner_user_id":null,"assigned_at":null,"follow_up_due_at":null,"created_at":"2026-12-13T15:12:48.407558Z","created_by":"33333333-3333-4333-8333-333333333333","updated_at":"2026-12-13T15:12:48.407564Z","updated_by":"33333333-3333-4333-8333-333333333333","deleted_at":null,"deleted_by":null}}
+< 422 POST /api/crm/leads/intake (source=walk_in)
+  {"error":{"code":"CRM_INVALID_INTAKE_SOURCE","message":"intake 的 source 只能是 website_form / mini_program / event / partner，当前 'walk_in'","details":{"allowed_sources":["website_form","mini_program","event","partner"],"actual":"walk_in"}}}
+< 422 POST /api/crm/leads/intake (缺 Idempotency-Key)
+  {"error":{"code":"CRM_IDEMPOTENCY_KEY_REQUIRED","message":"intake 必须带 Idempotency-Key 请求头（24 小时内重复提交返回首次创建的线索）","details":{"header":"Idempotency-Key"}}}
+< 422 POST /api/crm/leads/intake (超长 Idempotency-Key)
+  {"error":{"code":"CRM_IDEMPOTENCY_KEY_INVALID","message":"Idempotency-Key 不合法：长度 201 超过 200","details":{"reason":"长度 201 超过 200","max_length":200}}}
+
+== 5. 库内核对 ==
+intake key=demo-27a4d013 rows=1 first_lead=9bc4ce02-9172-4a9d-8f9f-67835d4964f9 replay_lead=9bc4ce02-9172-4a9d-8f9f-67835d4964f9 same=True
+演示全部通过（无 5xx，重放命中同一条线索）
+exit=0

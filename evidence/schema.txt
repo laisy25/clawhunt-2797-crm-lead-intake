@@ -1,0 +1,40 @@
+# captured 2026-12-13T23:14:42+08:00
+$ python scripts/schema_dump.py
+== columns ==
+id                         uuid                         null=NO  default=gen_random_uuid()
+org_id                     uuid                         null=NO  default=None
+site_id                    uuid                         null=YES default=None
+source                     character varying(32)        null=NO  default=None
+source_detail              character varying(500)       null=YES default=None
+company_name               character varying(200)       null=YES default=None
+contact_name               character varying(100)       null=YES default=None
+mobile                     character varying(32)        null=YES default=None
+demand_summary             text                         null=YES default=None
+initial_score              smallint                     null=YES default=None
+status                     character varying(20)        null=NO  default='new'::character varying
+owner_user_id              uuid                         null=YES default=None
+assigned_at                timestamp with time zone     null=YES default=None
+follow_up_due_at           timestamp with time zone     null=YES default=None
+intake_idempotency_key     character varying(200)       null=YES default=None
+intake_caller              character varying(64)        null=YES default=None
+created_at                 timestamp with time zone     null=NO  default=now()
+created_by                 uuid                         null=YES default=None
+updated_at                 timestamp with time zone     null=NO  default=now()
+updated_by                 uuid                         null=YES default=None
+deleted_at                 timestamp with time zone     null=YES default=None
+deleted_by                 uuid                         null=YES default=None
+
+== indexes ==
+ix_crm_lead_org_status_created: CREATE INDEX ix_crm_lead_org_status_created ON public.crm_lead USING btree (org_id, status, created_at)
+ix_crm_lead_org_updated: CREATE INDEX ix_crm_lead_org_updated ON public.crm_lead USING btree (org_id, updated_at)
+pk_crm_lead: CREATE UNIQUE INDEX pk_crm_lead ON public.crm_lead USING btree (id)
+
+== constraints ==
+ck_crm_lead_initial_score_range: CHECK (((initial_score IS NULL) OR ((initial_score >= 0) AND (initial_score <= 100))))
+ck_crm_lead_source_not_blank: CHECK ((length(btrim((source)::text)) > 0))
+ck_crm_lead_status: CHECK (((status)::text = ANY ((ARRAY['new'::character varying, 'assigned'::character varying, 'contacted'::character varying, 'qualified'::character varying, 'proposal'::character varying, 'negotiation'::character varying, 'won'::character varying, 'lost'::character varying, 'disqualified'::character varying, 'recycled'::character varying])::text[])))
+pk_crm_lead: PRIMARY KEY (id)
+
+== alembic version ==
+0001_crm_lead
+exit=0
