@@ -203,3 +203,55 @@ def test_created_lead_count_is_one(client, session):
     create_lead(client)
     create_lead(client, company_name="第二家")
     assert count_leads(session) == 2
+
+
+# --------------------------------------------------------------------------
+# "任何输入都不许 500" 的补充：PostgreSQL 存不进去的文本 / 归一化后超宽
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "field",
+    ["source", "source_detail", "company_name", "contact_name", "demand_summary"],
+)
+def test_nul_in_text_is_422_not_500(client, session, field):
+    """``\\u0000`` 能通过 JSON 解析，但 PostgreSQL text 不能存；必须在校验层挡住。
+
+    之前它会在 INSERT 时抛 psycopg.DataError，被兜底 handler 渲染成 500。
+    """
+    body = {"company_name": "占位"}
+    body[field] = "a\x00b"
+    response = client.post(API, json=body, headers=headers())
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "CRM_VALIDATION_ERROR"
+    assert any(field in item["field"] for item in response.json()["error"]["details"]["errors"])
+    assert count_leads(session) == 0
+
+
+def test_blank_strings_are_stored_as_null(client):
+    """全空白字符串 strip 后按未填处理（schema docstring 的口径）。"""
+    response = client.post(
+        API,
+        json={"company_name": "   ", "contact_name": "\t", "source_detail": "  "},
+        headers=headers(),
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["company_name"] is None
+    assert body["contact_name"] is None
+    assert body["source_detail"] is None
+    assert body["source"] == "walk_in"
+
+
+@pytest.mark.parametrize("multiplier", [16, 32])
+def test_source_unicode_lowercase_expansion_never_500(client, session, multiplier):
+    """``"İ".lower()`` 是 2 个字符：32 个大写 İ 归一化后会撑破 VARCHAR(32)。"""
+    response = client.post(
+        API, json={"source": "İ" * multiplier}, headers=headers()
+    )
+    if multiplier * 2 > 32:
+        assert response.status_code == 422, response.text
+        assert response.json()["error"]["code"] == "CRM_VALIDATION_ERROR"
+        assert count_leads(session) == 0
+    else:
+        assert response.status_code == 201, response.text
+        assert len(response.json()["source"]) <= 32
+

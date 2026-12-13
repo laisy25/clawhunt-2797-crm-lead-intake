@@ -24,6 +24,7 @@ from ..clock import bump_after, now_utc
 from ..constants import (
     DEFAULT_MANUAL_SOURCE,
     DELETABLE_STATUSES,
+    FIELD_LIMITS,
     IMMUTABLE_PATCH_FIELDS,
     INTAKE_SOURCES,
     PROTECTED_PATCH_FIELDS,
@@ -41,6 +42,7 @@ from ..errors import (
     LeadVersionConflict,
     MissingUpdatedAt,
     UnknownField,
+    ValidationFailed,
 )
 from ..iam import Principal
 from ..models import Lead
@@ -122,8 +124,24 @@ def get_lead(session: Session, principal: Principal, lead_id: uuid.UUID) -> Lead
 # 写
 # --------------------------------------------------------------------------
 def _normalize_source(source: str | None) -> str:
-    value = (source or DEFAULT_MANUAL_SOURCE).strip()
-    return value.lower()
+    return _normalized_source(source or DEFAULT_MANUAL_SOURCE)
+
+
+def _normalized_source(source: str) -> str:
+    """strip + lower 后再量一次长度，避免 Unicode 大写折叠后撑破 VARCHAR(32)。"""
+    value = source.strip().lower()
+    limit = FIELD_LIMITS["source"]
+    if len(value) > limit:
+        raise ValidationFailed(
+            [
+                {
+                    "field": "body.source",
+                    "reason": f"source 归一化后长度为 {len(value)}，超过列宽 {limit}",
+                    "type": "value_error",
+                }
+            ]
+        )
+    return value
 
 
 def create_lead(session: Session, principal: Principal, payload: LeadCreate) -> Lead:
@@ -173,7 +191,20 @@ def patch_lead(
             details={"patchable_fields": sorted(_PATCHABLE_FIELDS)},
         )
 
-    expected = payload.updated_at.astimezone(UTC)
+    try:
+        expected = payload.updated_at.astimezone(UTC)
+    except (OverflowError, ValueError):
+        # 带偏移量的极端时间（如 0001-01-01+14:00）转到 UTC 会越界；
+        # schema 已挡一层，这里再兜一层，保证不会变成 500。
+        raise ValidationFailed(
+            [
+                {
+                    "field": "body.updated_at",
+                    "reason": "时间超出 UTC 可表示范围",
+                    "type": "value_error",
+                }
+            ]
+        ) from None
     lead = _active_lead(session, lead_id, principal.org_id, for_update=True)
     current = lead.updated_at.astimezone(UTC)
     if current != expected:
@@ -184,7 +215,7 @@ def patch_lead(
     for field in payload.provided_fields:
         value = getattr(payload, field)
         if field == "source":
-            value = (value or "").strip().lower()
+            value = _normalized_source(value or "")
         setattr(lead, field, value)
 
     lead.updated_at = bump_after(lead.updated_at)

@@ -61,7 +61,10 @@ curl -s -X POST http://127.0.0.1:8097/api/crm/leads \
 ```
 
 字段全部可选（工单字面）；本实现不替调用方编造数据，只校验"给了就得像样"：未知字段 422、
-超长 422、`initial_score` 超出 0–100 或超 BIGINT 422、手机号格式非法 422。
+超长 422、`initial_score` 超出 0–100 或超 BIGINT 422、手机号格式非法 422。全空白字符串按
+"未填"存 `null`；含 NUL（`\u0000`）或无法编码为 UTF-8 的文本 422（PostgreSQL text 存不了
+NUL，放过去会在 INSERT 时变成 500）；`source` 会 strip + 小写归一，**归一化后**仍须 ≤32 字符
+（`"İ".lower()` 会变成 2 个字符，不能只校验原始长度）。
 
 ### 修改（乐观锁）
 
@@ -118,16 +121,22 @@ curl -s -X POST http://127.0.0.1:8097/api/crm/leads/intake \
 ## 三、幂等协议与 Redis 键
 
 键名与工单一致：`crm:idem:lead:{key}`。值不是裸 lead_id，而是 **hash**：`field = org_id`，
-`value = {"state","org_id","fingerprint","lead_id"}`。这样同一个 key 被两个 org 使用时互不串数据
+`value = {"state","org_id","fingerprint","lead_id"}`（pending 时多一个 `pending_at` 时间戳，
+用于判断占位是否已超时）。这样同一个 key 被两个 org 使用时互不串数据
 （`tests/test_intake.py::test_intake_same_key_isolated_per_org`）。
 
-协议：`HSETNX` 抢 pending（TTL 60s）→ 建线索并 `commit` → `HSET` 终值并把 TTL 重置为 86400s；
+协议：`HSETNX` 抢 pending → 建线索并 `commit` → `HSET` 终值并把 TTL 重置为 86400s；
 没抢到的请求在 pending 上短暂轮询（`CRM_IDEM_WAIT_MS`，默认 2000ms），等到终值就返回同一条线索，
 等不到返回 409 `CRM_INTAKE_IN_PROGRESS`。建库失败会 `HDEL` 释放占位。
 Redis 不可用 → 503 `CRM_IDEMPOTENCY_UNAVAILABLE`（失败关闭，不降级成"不判重"）。
 
+pending TTL 只在**键还没有 TTL**时设置为 60s：hash 里多个 org 的 field 共享 key TTL，
+若每次 claim 都 `EXPIRE 60`，后一个 org 的占位会把前一个 org 已完成的 24h 记录压成 60s，
+之后重放就会重复建线索。占位带 `pending_at`，超过 pending TTL 仍未 finalize（进程崩溃）时，
+后来者可以接管该 field，不必等 key 的 24h TTL。
+
 8 个并发请求同一 key 的实测：全部同一个 `lead_id`，库中 1 条（`evidence/concurrency.txt`）。
-进程在"commit 之后、HSET 之前"崩溃时，占位会在 60s 后过期，下一次重试会新建一条——Redis 与
+进程在"commit 之后、HSET 之前"崩溃时，占位超过 60s 后可被接管，下一次重试会新建一条——Redis 与
 PostgreSQL 没有跨存储事务，这是本实现的已知窗口（见"边界"）。
 
 ## 四、错误码
@@ -138,7 +147,7 @@ PostgreSQL 没有跨存储事务，这是本实现的已知窗口（见"边界"�
 | --- | --- | --- |
 | 401 | `CRM_AUTH_CONTEXT_MISSING` | 缺 `X-Org-Id`（或为空） |
 | 422 | `CRM_AUTH_CONTEXT_INVALID` | `X-Org-Id / X-Actor-Id / X-Site-Id` 不是 UUID |
-| 422 | `CRM_HEADER_TOO_LONG` | 请求头超过约定长度（org ≤64、权限头 ≤4096、幂等键 ≤200） |
+| 422 | `CRM_HEADER_TOO_LONG` | 请求头超过约定长度（org/site/actor/caller ≤64、权限头 ≤4096） |
 | 403 | `CRM_PERMISSION_DENIED` | 缺权限码（`details.required_permission`） |
 | 422 | `CRM_VALIDATION_ERROR` | 请求体/路径参数不合法（`details.errors[]`） |
 | 422 | `CRM_INVALID_LEAD_ID` | 路径 id 不是 UUID |

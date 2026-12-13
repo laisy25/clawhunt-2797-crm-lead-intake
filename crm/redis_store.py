@@ -9,10 +9,13 @@
 
 并发协议（避免"同一 key 两条线索"）：
 
-1. ``HSETNX`` 抢 pending 占位（TTL 60s）；抢到的人负责建线索；
+1. ``HSETNX`` 抢 pending 占位；**只有键还没有 TTL 时**才设置 60s pending TTL，
+   避免后一个 org 的占位把前一个 org 已完成的 24h 记录一起缩短；
 2. 建库提交后 ``HSET`` 终值并把 TTL 重置为 24h；
 3. 没抢到的人看到 pending 就短暂轮询等终值，超时回 409 ``CRM_INTAKE_IN_PROGRESS``；
-4. 建库失败 ``HDEL`` 释放占位。
+4. 占位带 ``pending_at`` 时间戳：超过 pending TTL 仍未 finalize（进程崩溃）时，
+   后来者可以 HDEL 后接管，不必等 key 的 24h TTL；
+5. 建库失败 ``HDEL`` 释放占位。
 
 Redis 不可用 → 503 ``CRM_IDEMPOTENCY_UNAVAILABLE``（失败关闭，不降级成"不判重"）。
 """
@@ -52,6 +55,7 @@ class IdempotencyRecord:
     org_id: str
     fingerprint: str
     state: str
+    pending_at: float = 0.0
 
 
 class IdempotencyStore:
@@ -81,12 +85,37 @@ class IdempotencyStore:
         except (TypeError, ValueError):  # pragma: no cover - 值损坏属于运维事故
             logger.warning("idempotency record corrupted for key=%s", key)
             return None
+        try:
+            pending_at = float(data.get("pending_at") or 0.0)
+        except (TypeError, ValueError):  # pragma: no cover - 值损坏
+            pending_at = 0.0
         return IdempotencyRecord(
             lead_id=str(data.get("lead_id") or ""),
             org_id=str(data.get("org_id") or org_id),
             fingerprint=str(data.get("fingerprint") or ""),
             state=str(data.get("state") or ""),
+            pending_at=pending_at,
         )
+
+    def _ensure_pending_ttl(self, key: str) -> None:
+        """只给"还没有 TTL"的键设置 pending TTL，绝不缩短别处已写入的 24h 记录。
+
+        同一个键是 hash，多个 org 的 field 共享一个 key TTL。若每次 claim 都
+        ``EXPIRE 60``，后一个 org 的占位会把前一个 org 已完成的 24h 记录也压成 60s，
+        之后重放就会重复建线索。
+        """
+        ttl = self._client.ttl(self.redis_key(key))
+        if ttl is None or ttl < 0:
+            self._client.expire(self.redis_key(key), self._pending_ttl)
+
+    def _is_stale_pending(self, record: IdempotencyRecord) -> bool:
+        """占位超过 pending TTL 仍未 finalize（进程崩溃）时允许后来者接管。
+
+        不能只靠 key TTL 过期：已有 24h 记录的键不会被缩 TTL，坏占位会赖到 24h。
+        """
+        if record.state != "pending" or record.pending_at <= 0:
+            return False
+        return time.time() - record.pending_at > self._pending_ttl
 
     # -- 协议 -------------------------------------------------------------
     def claim(self, key: str, org_id: str, fingerprint: str) -> IdempotencyRecord:
@@ -98,25 +127,51 @@ class IdempotencyStore:
                 "org_id": org_id,
                 "fingerprint": fingerprint,
                 "lead_id": "",
+                "pending_at": time.time(),
             },
             ensure_ascii=False,
             separators=(",", ":"),
         )
-        try:
-            acquired = self._client.hsetnx(self.redis_key(key), org_id, payload)
-            if acquired:
-                self._client.expire(self.redis_key(key), self._pending_ttl)
-                return IdempotencyRecord("", org_id, fingerprint, "claimed")
-        except RedisError as exc:
-            raise IdempotencyUnavailable(str(exc)) from exc
+        for _attempt in range(2):
+            try:
+                acquired = self._client.hsetnx(self.redis_key(key), org_id, payload)
+                if acquired:
+                    try:
+                        self._ensure_pending_ttl(key)
+                    except RedisError:
+                        # 占位写成功但 TTL 没设上：清掉再报 503，避免留下永不过期的 pending。
+                        self._client.hdel(self.redis_key(key), org_id)
+                        raise
+                    return IdempotencyRecord("", org_id, fingerprint, "claimed")
 
-        existing = self._wait_for_final(key, org_id)
-        if existing is None:
-            # 对端还在建：明确告知可重试，而不是在 pending 上并发建第二条。
-            from .errors import IntakeInProgress
+                existing = self._hget(key, org_id)
+                if existing is None:
+                    # field 在两次命令之间过期/被删，或值已损坏无法解析：
+                    # 清掉后重试一次 HSETNX，避免损坏记录让该 key 永远 409。
+                    self._client.hdel(self.redis_key(key), org_id)
+                    continue
+                if self._is_stale_pending(existing):
+                    logger.warning(
+                        "reclaiming stale pending idempotency record key=%s org=%s",
+                        key,
+                        org_id,
+                    )
+                    self._client.hdel(self.redis_key(key), org_id)
+                    continue
+            except RedisError as exc:
+                raise IdempotencyUnavailable(str(exc)) from exc
 
-            raise IntakeInProgress()
-        return existing
+            waited = self._wait_for_final(key, org_id)
+            if waited is None:
+                # 对端还在建：明确告知可重试，而不是在 pending 上并发建第二条。
+                from .errors import IntakeInProgress
+
+                raise IntakeInProgress()
+            return waited
+
+        from .errors import IntakeInProgress
+
+        raise IntakeInProgress()
 
     def _wait_for_final(self, key: str, org_id: str) -> IdempotencyRecord | None:
         deadline = time.monotonic() + self._wait_ms / 1000.0

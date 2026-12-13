@@ -65,13 +65,14 @@ FIELD_LIMITS: dict[str, int] = {
 }
 
 #: 请求头上限：超长直接 422，绝不让它落到数据库列上变成 500。
+#: ``Idempotency-Key`` 的长度由 service 的幂等键校验负责（返回
+#: ``CRM_IDEMPOTENCY_KEY_INVALID``，不是 ``CRM_HEADER_TOO_LONG``），故不在此表。
 HEADER_LIMITS: dict[str, int] = {
     "X-Org-Id": 64,
     "X-Site-Id": 64,
     "X-Actor-Id": 64,
     "X-Caller-Service": 64,
     "X-Actor-Permissions": 4096,
-    "Idempotency-Key": 200,
 }
 
 #: 权限码。

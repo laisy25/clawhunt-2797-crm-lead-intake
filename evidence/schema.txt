@@ -1,4 +1,4 @@
-# captured 2026-12-13T23:14:42+08:00
+# captured 2026-12-13T23:53:41+08:00
 $ python scripts/schema_dump.py
 == columns ==
 id                         uuid                         null=NO  default=gen_random_uuid()

@@ -316,3 +316,49 @@ def test_bump_after_is_monotonic_and_bounded():
     fixed = datetime(2026, 1, 1, tzinfo=UTC)
     assert bump_after(fixed, fixed) == fixed + timedelta(microseconds=1)
     assert bump_after(fixed, fixed + timedelta(seconds=1)) == fixed + timedelta(seconds=1)
+
+
+# --------------------------------------------------------------------------
+# 极端时间 / PostgreSQL 存不进去的文本：422 而不是 500
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "value",
+    [
+        "0001-01-01T00:00:00+14:00",  # 转到 UTC 会落到 0000 年
+        "9999-12-31T23:59:59-14:00",  # 转到 UTC 会落到 10000 年
+    ],
+)
+def test_offset_timestamps_that_overflow_utc_are_422(client, value):
+    created = create_lead(client)
+    response = patch(
+        client, created["id"], {"updated_at": value, "company_name": "越界"}
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "CRM_VALIDATION_ERROR"
+    errors = response.json()["error"]["details"]["errors"]
+    assert any("updated_at" in item["field"] for item in errors)
+
+
+def test_patch_nul_text_is_422_and_does_not_write(client, session):
+    created = create_lead(client)
+    response = patch(
+        client,
+        created["id"],
+        {"updated_at": created["updated_at"], "company_name": "a\x00b"},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "CRM_VALIDATION_ERROR"
+    row = get_lead_row(session, created["id"])
+    assert row["company_name"] == "示范一号科技有限公司"
+
+
+def test_patch_source_unicode_expansion_is_422(client):
+    created = create_lead(client)
+    response = patch(
+        client,
+        created["id"],
+        {"updated_at": created["updated_at"], "source": "İ" * 32},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "CRM_VALIDATION_ERROR"
+

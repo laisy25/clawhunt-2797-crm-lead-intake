@@ -2,17 +2,54 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from .constants import FIELD_LIMITS
 
 _MOBILE_PATTERN = r"^\+?[0-9][0-9 ()\-]{3,30}$"
 
 
-class _Strict(BaseModel):
+def _check_storable_text(value: str) -> str | None:
+    """拒绝 PostgreSQL 存不进去的文本，空串按未填处理。
+
+    - NUL（``\\x00``）是 PostgreSQL text 的硬限制，放过去会在 INSERT 时抛
+      ``psycopg.DataError``，最终变成 500；
+    - 孤立代理项（如 JSON 里的 ``\\ud800``）无法编码成 UTF-8，同样会在落库时炸；
+    - 全空白字符串 strip 后为空，按"未填"存 null，而不是存一个空串。
+    """
+    if "\x00" in value:
+        raise ValueError("不允许 NUL (0x00) 字符")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("包含无法编码为 UTF-8 的 Unicode 字符") from None
+    if value == "":
+        return None
+    return value
+
+
+class _TextGuard(BaseModel):
+    """所有声明字段的文本安全底线（``extra`` 字段由 service 单独拒绝，不落库）。"""
+
+    @field_validator("*", mode="after")
+    @classmethod
+    def _storable_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return _check_storable_text(value)
+        return value
+
+
+class _Strict(_TextGuard):
     """统一：去掉首尾空白、拒绝未知字段。
 
     未知字段直接 422 而不是静默丢弃——静默丢弃会让调用方以为写成功了，
@@ -20,6 +57,24 @@ class _Strict(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    @field_validator("source", mode="after", check_fields=False)
+    @classmethod
+    def _normalize_source(cls, value: str | None) -> str | None:
+        """归一化后仍要满足列宽。
+
+        ``str.lower()`` 不保证长度不变（例如 ``"İ".lower()`` 是 2 个字符），
+        只在 Pydantic 里校验原始长度会把 VARCHAR(32) 的溢出留到数据库，变成 500。
+        """
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        limit = FIELD_LIMITS["source"]
+        if len(normalized) > limit:
+            raise ValueError(
+                f"source 归一化后长度为 {len(normalized)}，超过列宽 {limit}"
+            )
+        return normalized
 
 
 class LeadCreate(_Strict):
@@ -62,7 +117,7 @@ class LeadIntake(_Strict):
     initial_score: int | None = Field(default=None, ge=0, le=100)
 
 
-class LeadPatch(BaseModel):
+class LeadPatch(_Strict):
     """``PATCH /api/crm/leads/{id}``。
 
     ``extra="allow"`` 是故意的：需要辨认"传了 status / owner_user_id 等禁改字段"并
@@ -75,6 +130,22 @@ class LeadPatch(BaseModel):
     # 必填由 service 判定（要回 422 CRM_LEAD_UPDATED_AT_REQUIRED 这个稳定错误码，
     # 而不是 Pydantic 的通用 "Field required"）。
     updated_at: AwareDatetime | None = None
+
+    @field_validator("updated_at", mode="after")
+    @classmethod
+    def _utc_representable(cls, value: datetime | None) -> datetime | None:
+        """带偏移量的极端时间转到 UTC 时可能越界（如 0001-01-01+14:00）。
+
+        不在 schema 里挡住，``astimezone(UTC)`` 会抛 ``OverflowError`` 变成 500；
+        这类时间不可能等于服务端的任何版本，按 422 拒绝。
+        """
+        if value is None:
+            return None
+        try:
+            value.astimezone(UTC)
+        except (OverflowError, ValueError):
+            raise ValueError("时间超出 UTC 可表示范围") from None
+        return value
 
     source: str | None = Field(default=None, min_length=1, max_length=FIELD_LIMITS["source"])
     source_detail: str | None = Field(default=None, max_length=FIELD_LIMITS["source_detail"])

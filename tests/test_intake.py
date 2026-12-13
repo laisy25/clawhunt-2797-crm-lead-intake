@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import threading
+import time
 import uuid
 
 import pytest
@@ -183,6 +185,78 @@ def test_intake_key_expiry_creates_new_lead(client, session, fake_redis):
     assert second.status_code == 201
     assert second.json()["lead_id"] != first.json()["lead_id"]
     assert count_leads(session) == 2
+
+
+def test_cross_org_claim_does_not_shorten_done_ttl(fake_redis):
+    """同一个 key 被另一个 org claim 时，不能把已完成的 24h 记录 TTL 压成 60s。"""
+    from crm.redis_store import IdempotencyStore
+
+    store = IdempotencyStore(fake_redis)
+    key = "shared-ttl"
+    redis_key = store.redis_key(key)
+    store.claim(key, ORG_A, "fp-a")
+    store.finalize(key, ORG_A, "lead-a", "fp-a")
+    assert fake_redis.ttl(redis_key) > 3600
+
+    record = store.claim(key, ORG_B, "fp-b")
+    assert record.state == "claimed"
+    assert fake_redis.ttl(redis_key) > 3600, fake_redis.ttl(redis_key)
+
+    store.release(key, ORG_B)
+    assert fake_redis.ttl(redis_key) > 3600, fake_redis.ttl(redis_key)
+    assert fake_redis.hget(redis_key, ORG_A) is not None
+
+
+def test_stale_pending_is_reclaimed(fake_redis, monkeypatch):
+    """占位超过 pending TTL 仍未 finalize（进程崩溃）时，后来者可以接管。"""
+    from crm.redis_store import IdempotencyStore
+
+    monkeypatch.setenv("CRM_IDEM_PENDING_TTL_SECONDS", "60")
+    store = IdempotencyStore(fake_redis)
+    key = "stale-pending"
+    redis_key = store.redis_key(key)
+    fake_redis.hset(
+        redis_key,
+        ORG_A,
+        json.dumps(
+            {
+                "state": "pending",
+                "org_id": ORG_A,
+                "fingerprint": "crashed-request",
+                "lead_id": "",
+                "pending_at": time.time() - 61,
+            }
+        ),
+    )
+    # 模拟键上还挂着另一个 org 的 24h 终值，key 不会在 60s 后自然过期。
+    fake_redis.expire(redis_key, 86400)
+
+    record = store.claim(key, ORG_A, "fp-new")
+    assert record.state == "claimed"
+    stored = json.loads(fake_redis.hget(redis_key, ORG_A))
+    assert stored["state"] == "pending"
+    assert stored["fingerprint"] == "fp-new"
+
+
+def test_corrupt_record_is_reclaimed(fake_redis):
+    """值损坏（非 JSON）时不能把该 key 永久卡成 409，应清掉后重建。"""
+    from crm.redis_store import IdempotencyStore
+
+    store = IdempotencyStore(fake_redis)
+    key = "corrupt-record"
+    redis_key = store.redis_key(key)
+    fake_redis.hset(redis_key, ORG_A, "{not-json")
+
+    record = store.claim(key, ORG_A, "fp-new")
+    assert record.state == "claimed"
+    assert json.loads(fake_redis.hget(redis_key, ORG_A))["fingerprint"] == "fp-new"
+
+
+def test_intake_nul_text_is_422_not_500(client, session):
+    response = create_intake(client, "nul-intake", payload={"company_name": "a\x00b"})
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "CRM_VALIDATION_ERROR"
+    assert count_leads(session) == 0
 
 
 def test_intake_replay_after_soft_delete_recreates(client, session):

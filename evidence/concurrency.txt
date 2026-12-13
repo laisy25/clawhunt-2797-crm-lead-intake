@@ -1,9 +1,9 @@
-# captured 2026-12-13T23:12:52+08:00
+# captured 2026-12-13T23:53:52+08:00
 $ python scripts/concurrency_demo.py
 PATCH 并发（同一 updated_at）：
   [[200, ""], [409, "CRM_LEAD_VERSION_CONFLICT"], [409, "CRM_LEAD_VERSION_CONFLICT"], [409, "CRM_LEAD_VERSION_CONFLICT"], [409, "CRM_LEAD_VERSION_CONFLICT"], [409, "CRM_LEAD_VERSION_CONFLICT"], [409, "CRM_LEAD_VERSION_CONFLICT"], [409, "CRM_LEAD_VERSION_CONFLICT"]]
 intake 并发（同一 Idempotency-Key）：
-  [[201, "8f213b6f-df8a-40bf-866a-61aa65491f56", false], [200, "8f213b6f-df8a-40bf-866a-61aa65491f56", true], [200, "8f213b6f-df8a-40bf-866a-61aa65491f56", true], [200, "8f213b6f-df8a-40bf-866a-61aa65491f56", true], [200, "8f213b6f-df8a-40bf-866a-61aa65491f56", true], [200, "8f213b6f-df8a-40bf-866a-61aa65491f56", true], [200, "8f213b6f-df8a-40bf-866a-61aa65491f56", true], [200, "8f213b6f-df8a-40bf-866a-61aa65491f56", true]]
+  [[201, "3da8cb5d-df8e-4f7b-8335-8b1aa80fba96", false], [200, "3da8cb5d-df8e-4f7b-8335-8b1aa80fba96", true], [200, "3da8cb5d-df8e-4f7b-8335-8b1aa80fba96", true], [200, "3da8cb5d-df8e-4f7b-8335-8b1aa80fba96", true], [200, "3da8cb5d-df8e-4f7b-8335-8b1aa80fba96", true], [200, "3da8cb5d-df8e-4f7b-8335-8b1aa80fba96", true], [200, "3da8cb5d-df8e-4f7b-8335-8b1aa80fba96", true], [200, "3da8cb5d-df8e-4f7b-8335-8b1aa80fba96", true]]
 库内：intake rows=1（应为 1）；PATCH 最终 company_name=并发-0
 并发演示全部通过
 exit=0

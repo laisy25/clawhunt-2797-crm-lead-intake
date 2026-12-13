@@ -49,7 +49,16 @@ def main() -> None:
     second = store.claim(KEY, other_org, "fingerprint-b")
     print(f"another org claim -> state={second.state}（同 key 不同 field，不串租户）")
     assert second.state == "claimed"
+    ttl_after_other = client.ttl(IdempotencyStore.redis_key(KEY))
+    print(f"another org claim 后 ttl = {ttl_after_other}（不能把 A 的 24h 记录压成 pending ttl）")
+    assert ttl_after_other > 3600, ttl_after_other
     store.release(KEY, other_org)
+    ttl_after_release = client.ttl(IdempotencyStore.redis_key(KEY))
+    print(f"another org release 后 ttl = {ttl_after_release}")
+    assert ttl_after_release > 3600, ttl_after_release
+    replay_after_release = store.claim(KEY, ORG, "fingerprint-a")
+    print(f"A replay after release -> state={replay_after_release.state} lead_id={replay_after_release.lead_id}")
+    assert replay_after_release.state == "done"
 
     client.delete(IdempotencyStore.redis_key(KEY))
     print(f"after TTL deletion exists={client.exists(IdempotencyStore.redis_key(KEY))}")
